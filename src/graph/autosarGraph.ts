@@ -1,7 +1,7 @@
 import { ChatOpenAI } from "@langchain/openai";
 import { StateGraph, Annotation, END, START } from "@langchain/langgraph/web";
-import type { AutosarPhase, GraphState } from "../types/autosar";
-import { PHASE_META } from "../machines/autosarWorkflow";
+import type { AutosarPhase } from "../types/autosar";
+import { PHASE_META, PHASE_SEQUENCE } from "../machines/autosarWorkflow";
 
 // ============================================================
 // LangGraph State Annotation
@@ -9,12 +9,10 @@ import { PHASE_META } from "../machines/autosarWorkflow";
 
 const AutosarAnnotation = Annotation.Root({
   requirements: Annotation<string>,
-  currentPhase: Annotation<AutosarPhase>,
-  swComponents: Annotation<GraphState["swComponents"]>,
-  ecus: Annotation<GraphState["ecus"]>,
-  arxmlSnippets: Annotation<Record<string, string>>,
-  phaseOutputs: Annotation<Record<string, string>>,
-  error: Annotation<string | undefined>,
+  phaseOutputs: Annotation<Record<string, string>>({
+    reducer: (existing, update) => ({ ...existing, ...update }),
+    default: () => ({}),
+  }),
 });
 
 // ============================================================
@@ -44,7 +42,10 @@ const SYSTEM_PROMPT = `你是一位资深 AUTOSAR 架构师和嵌入式系统专
 输出应包含具体的 AUTOSAR 工件描述（如 SWC、Port、Interface、Runnable 等）。
 如需生成 ARXML，请使用正确的 AUTOSAR schema 格式。`;
 
-function buildPhasePrompt(phase: AutosarPhase, state: GraphState): string {
+function buildPhasePrompt(
+  phase: AutosarPhase,
+  state: typeof AutosarAnnotation.State
+): string {
   const meta = PHASE_META[phase];
   const previousOutputs = Object.entries(state.phaseOutputs)
     .map(([k, v]) => `### ${PHASE_META[k as AutosarPhase]?.label ?? k}\n${v}`)
@@ -67,94 +68,105 @@ ${previousOutputs ? `## 前序阶段产出\n${previousOutputs}` : ""}
 }
 
 // ============================================================
-// Graph Node：执行单阶段
+// 阶段节点工厂：每个 AUTOSAR 阶段对应一个 LangGraph 节点
 // ============================================================
 
-async function executePhaseNode(
-  state: typeof AutosarAnnotation.State
-): Promise<Partial<typeof AutosarAnnotation.State>> {
-  const llm = getLLM();
-  const prompt = buildPhasePrompt(state.currentPhase, state as GraphState);
-
-  const response = await llm.invoke([
-    { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: prompt },
-  ]);
-
-  const output = typeof response.content === "string"
-    ? response.content
-    : JSON.stringify(response.content);
-
-  return {
-    phaseOutputs: {
-      ...state.phaseOutputs,
-      [state.currentPhase]: output,
-    },
+function makePhaseNode(phase: AutosarPhase) {
+  return async function (
+    state: typeof AutosarAnnotation.State
+  ): Promise<Partial<typeof AutosarAnnotation.State>> {
+    const llm = getLLM();
+    const response = await llm.invoke([
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: buildPhasePrompt(phase, state) },
+    ]);
+    const output =
+      typeof response.content === "string"
+        ? response.content
+        : JSON.stringify(response.content);
+    return { phaseOutputs: { [phase]: output } };
   };
 }
 
 // ============================================================
-// 构建 Graph（每次调用只执行一个阶段）
+// 构建完整 AUTOSAR 工作流 Graph（8 个阶段串联）
 // ============================================================
 
-function buildSinglePhaseGraph() {
-  const graph = new StateGraph(AutosarAnnotation)
-    .addNode("executePhase", executePhaseNode)
-    .addEdge(START, "executePhase")
-    .addEdge("executePhase", END);
-
-  return graph.compile();
+function buildAutosarGraph() {
+  return new StateGraph(AutosarAnnotation)
+    .addNode("systemDesign",    makePhaseNode("systemDesign"))
+    .addNode("swArchitecture",  makePhaseNode("swArchitecture"))
+    .addNode("componentDesign", makePhaseNode("componentDesign"))
+    .addNode("codeGeneration",  makePhaseNode("codeGeneration"))
+    .addNode("bswConfig",       makePhaseNode("bswConfig"))
+    .addNode("integration",     makePhaseNode("integration"))
+    .addNode("testing",         makePhaseNode("testing"))
+    .addNode("deployment",      makePhaseNode("deployment"))
+    .addEdge(START,              "systemDesign")
+    .addEdge("systemDesign",     "swArchitecture")
+    .addEdge("swArchitecture",   "componentDesign")
+    .addEdge("componentDesign",  "codeGeneration")
+    .addEdge("codeGeneration",   "bswConfig")
+    .addEdge("bswConfig",        "integration")
+    .addEdge("integration",      "testing")
+    .addEdge("testing",          "deployment")
+    .addEdge("deployment",       END)
+    .compile();
 }
 
-// ============================================================
-// Public API：供 XState 调用
-// ============================================================
-
-let _compiledGraph: ReturnType<typeof buildSinglePhaseGraph> | null = null;
+let _compiledGraph: ReturnType<typeof buildAutosarGraph> | null = null;
 
 function getGraph() {
-  if (!_compiledGraph) {
-    _compiledGraph = buildSinglePhaseGraph();
-  }
+  if (!_compiledGraph) _compiledGraph = buildAutosarGraph();
   return _compiledGraph;
 }
 
-/**
- * 运行 AUTOSAR 工作流的单个阶段
- * @param phase  当前阶段 ID
- * @param state  上下文状态
- * @returns      该阶段的 LLM 输出
- */
-export async function runAutosarGraph(
-  phase: AutosarPhase,
-  state: GraphState
-): Promise<string> {
+// ============================================================
+// Public API：流式执行完整工作流，逐阶段 yield 结果
+// ============================================================
+
+export interface WorkflowChunk {
+  phase: AutosarPhase;
+  output: string;
+}
+
+export async function* streamAutosarWorkflow(
+  requirements: string
+): AsyncGenerator<WorkflowChunk> {
   const graph = getGraph();
-
-  const result = await graph.invoke({
-    ...state,
-    currentPhase: phase,
-  });
-
-  return result.phaseOutputs[phase] ?? "";
+  const stream = await graph.stream(
+    { requirements, phaseOutputs: {} },
+    { streamMode: "updates" }
+  );
+  for await (const chunk of stream) {
+    for (const [nodeName, update] of Object.entries(
+      chunk as Record<string, Partial<typeof AutosarAnnotation.State>>
+    )) {
+      if (PHASE_SEQUENCE.includes(nodeName as AutosarPhase)) {
+        const phase = nodeName as AutosarPhase;
+        const output = update?.phaseOutputs?.[phase] ?? "";
+        yield { phase, output };
+      }
+    }
+  }
 }
 
 // ============================================================
 // Mock 模式（无 API Key 时使用）
 // ============================================================
 
-export async function runAutosarGraphMock(
-  phase: AutosarPhase,
-  _state: GraphState
-): Promise<string> {
-  const meta = PHASE_META[phase];
-  // 模拟延迟
-  await new Promise((r) => setTimeout(r, 800 + Math.random() * 1200));
-
-  return `## ${meta.label} — 模拟输出
+export async function* streamAutosarWorkflowMock(
+  requirements: string
+): AsyncGenerator<WorkflowChunk> {
+  for (const phase of PHASE_SEQUENCE) {
+    await new Promise<void>((r) => setTimeout(r, 800 + Math.random() * 1200));
+    const meta = PHASE_META[phase];
+    yield {
+      phase,
+      output: `## ${meta.label} — 模拟输出
 
 ### 概述
-本阶段已完成对「${_state.requirements}」项目的${meta.label}分析。
+本阶段已完成对「${requirements}」项目的 ${meta.label} 分析。
 
 ### 产出工件
 - **SWC**: SwcExample_${phase}
@@ -179,5 +191,7 @@ export async function runAutosarGraphMock(
 \`\`\`
 
 ### 后续建议
-建议在下一阶段关注接口一致性和时序约束。`;
+建议在下一阶段关注接口一致性和时序约束。`,
+    };
+  }
 }

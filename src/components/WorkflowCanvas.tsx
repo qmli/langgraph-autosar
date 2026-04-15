@@ -14,8 +14,8 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 
-import { useMachine } from "@xstate/react";
-import { autosarWorkflowMachine, PHASE_SEQUENCE, PHASE_META } from "../machines/autosarWorkflow";
+import { useAutosarWorkflow } from "../hooks/useAutosarWorkflow";
+import { PHASE_SEQUENCE, PHASE_META } from "../machines/autosarWorkflow";
 
 import { nodeTypes } from "./nodes";
 import AnimatedEdge from "./edges/AnimatedEdge";
@@ -66,8 +66,7 @@ function buildEdges(): Edge[] {
 }
 
 export default function WorkflowCanvas() {
-  const [state, send] = useMachine(autosarWorkflowMachine);
-  const ctx = state.context;
+  const { state: ctx, start, reset } = useAutosarWorkflow();
 
   const [selectedPhase, setSelectedPhase] = useState<AutosarPhase | null>(null);
 
@@ -107,15 +106,15 @@ export default function WorkflowCanvas() {
 
   const handleStart = useCallback(
     (requirements: string) => {
-      send({ type: "START", requirements });
+      start(requirements);
     },
-    [send]
+    [start]
   );
 
   const handleReset = useCallback(() => {
-    send({ type: "RESET" });
+    reset();
     setSelectedPhase(null);
-  }, [send]);
+  }, [reset]);
 
   const selectedPhaseInfo = selectedPhase ? ctx.phases[selectedPhase] : null;
 

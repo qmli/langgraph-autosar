@@ -45,7 +45,7 @@ export default function ControlPanel({
         🚗 AUTOSAR 工作流
       </h2>
       <p style={{ margin: "0 0 12px", fontSize: 12, color: "#666" }}>
-        React Flow + XState + LangGraph.js
+        React Flow + LangGraph.js
       </p>
 
       <label style={{ fontSize: 12, fontWeight: 600 }}>需求描述</label>
