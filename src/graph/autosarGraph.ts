@@ -1,5 +1,7 @@
 import { ChatOpenAI } from "@langchain/openai";
+import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { StateGraph, Annotation, END, START } from "@langchain/langgraph/web";
+import type { Pregel } from "@langchain/langgraph/web";
 import type { AutosarPhase } from "../types/autosar";
 import { PHASE_META, PHASE_SEQUENCE } from "../machines/autosarWorkflow";
 
@@ -16,13 +18,41 @@ const AutosarAnnotation = Annotation.Root({
 });
 
 // ============================================================
-// LLM 实例
+// LLM 实例（支持 OpenAI / DeepSeek / Ollama）
 // ============================================================
 
+type LLMProvider = "openai" | "deepseek" | "ollama";
+
 function getLLM() {
+  const provider = (import.meta.env.VITE_LLM_PROVIDER || "openai") as LLMProvider;
+
+  if (provider === "deepseek") {
+    return new ChatOpenAI({
+      model: import.meta.env.VITE_DEEPSEEK_MODEL || "deepseek-chat",
+      apiKey: import.meta.env.VITE_DEEPSEEK_API_KEY,
+      configuration: {
+        baseURL: import.meta.env.VITE_DEEPSEEK_BASE_URL || "https://api.deepseek.com/v1",
+      },
+      temperature: 0.3,
+    });
+  }
+
+  if (provider === "ollama") {
+    // Ollama 兼容 OpenAI API，使用 "ollama" 作为占位 key
+    return new ChatOpenAI({
+      model: import.meta.env.VITE_OLLAMA_MODEL || "qwen3.5:4b",
+      apiKey: "ollama",
+      configuration: {
+        baseURL: import.meta.env.VITE_OLLAMA_BASE_URL || "http://localhost:11434/v1",
+      },
+      temperature: 0.3,
+    });
+  }
+
+  // 默认：OpenAI
   return new ChatOpenAI({
-    modelName: import.meta.env.VITE_OPENAI_MODEL || "gpt-4o",
-    openAIApiKey: import.meta.env.VITE_OPENAI_API_KEY,
+    model: import.meta.env.VITE_OPENAI_MODEL || "gpt-4o",
+    apiKey: import.meta.env.VITE_OPENAI_API_KEY,
     configuration: {
       baseURL: import.meta.env.VITE_OPENAI_BASE_URL || undefined,
     },
@@ -77,8 +107,8 @@ function makePhaseNode(phase: AutosarPhase) {
   ): Promise<Partial<typeof AutosarAnnotation.State>> {
     const llm = getLLM();
     const response = await llm.invoke([
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content: buildPhasePrompt(phase, state) },
+      new SystemMessage(SYSTEM_PROMPT),
+      new HumanMessage(buildPhasePrompt(phase, state)),
     ]);
     const output =
       typeof response.content === "string"
@@ -114,10 +144,13 @@ function buildAutosarGraph() {
     .compile();
 }
 
-let _compiledGraph: ReturnType<typeof buildAutosarGraph> | null = null;
+// Pregel 是 CompiledStateGraph 的基类，持有 stream / invoke 等方法。
+// TypeScript 5.x 在深层泛型继承链中有时无法从 CompiledStateGraph 推导出 Pregel 的方法，
+// 因此显式标注为 Pregel<any, any> 以保证类型正确。
+let _compiledGraph: Pregel<any, any> | null = null;
 
-function getGraph() {
-  if (!_compiledGraph) _compiledGraph = buildAutosarGraph();
+function getGraph(): Pregel<any, any> {
+  if (!_compiledGraph) _compiledGraph = buildAutosarGraph() as unknown as Pregel<any, any>;
   return _compiledGraph;
 }
 

@@ -125,8 +125,14 @@ function reducer(state: WorkflowState, action: Action): WorkflowState {
 // Hook
 // ============================================================
 
-const hasApiKey = !!import.meta.env.VITE_OPENAI_API_KEY;
-const streamFn = hasApiKey ? streamAutosarWorkflow : streamAutosarWorkflowMock;
+function isLLMConfigured(): boolean {
+  const provider = import.meta.env.VITE_LLM_PROVIDER || "openai";
+  if (provider === "ollama") return true;
+  if (provider === "deepseek") return !!import.meta.env.VITE_DEEPSEEK_API_KEY;
+  return !!import.meta.env.VITE_OPENAI_API_KEY;
+}
+
+const streamFn = isLLMConfigured() ? streamAutosarWorkflow : streamAutosarWorkflowMock;
 
 export function useAutosarWorkflow() {
   const [state, dispatch] = useReducer(reducer, undefined, createInitialWorkflowState);
