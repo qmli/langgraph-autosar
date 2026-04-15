@@ -1,5 +1,5 @@
 import { ChatOpenAI } from "@langchain/openai";
-import { StateGraph, Annotation, END, START } from "@langchain/langgraph";
+import { StateGraph, Annotation, END, START } from "@langchain/langgraph/web";
 import type { AutosarPhase, GraphState } from "../types/autosar";
 import { PHASE_META } from "../machines/autosarWorkflow";
 
